@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>🏐 다섯 자리 수 스파이크</title>
+  <!-- MediaPipe Hands & Camera Utils -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #1e1e2f;
+      color: #fff;
+      font-family: 'Pretendard', sans-serif;
+      overflow: hidden;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+    }
+    #game-container {
+      position: relative;
+      width: 1000px;
+      height: 600px;
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 12px 36px rgba(0,0,0,0.5);
+      background: #000;
+    }
+    video { display: none; }
+    canvas {
+      width: 100%;
+      height: 100%;
+      transform: scaleX(-1); /* 좌우 반전 (거울 모드) */
+    }
+    #ui-overlay {
+      position: absolute;
+      top: 0; left: 0; width: 100%; height: 100%;
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 24px;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: rgba(0, 0, 0, 0.6);
+      padding: 12px 24px;
+      border-radius: 12px;
+      backdrop-filter: blur(8px);
+    }
+    .title { font-size: 24px; font-weight: bold; color: #ffca28; }
+    .score-board { font-size: 20px; font-weight: 600; }
+    .question-box {
+      align-self: center;
+      background: rgba(255, 255, 255, 0.9);
+      color: #111;
+      padding: 16px 32px;
+      border-radius: 20px;
+      font-size: 28px;
+      font-weight: 800;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.3);
+      text-align: center;
+    }
+    .status-msg {
+      position: absolute;
+      top: 50%; left: 50%;
+      transform: translate(-50%, -50%);
+      font-size: 32px;
+      font-weight: bold;
+      background: rgba(0, 0, 0, 0.8);
+      padding: 20px 40px;
+      border-radius: 16px;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+
+<div id="game-container">
+  <video id="webcam" playsinline></video>
+  <canvas id="game-canvas" width="1000" height="600"></canvas>
+
+  <div id="ui-overlay">
+    <div class="header">
+      <div class="title">🏐 다섯 자리 수 스파이크</div>
+      <div class="score-board">점수: <span id="score-text">0</span> | 남은 시간: <span id="time-text">60</span>s</div>
+    </div>
+    
+    <div id="question-box" class="question-box">카메라 연결 중...</div>
+    <div id="status-msg" class="status-msg">🙋 카메라를 향해 손을 올려주세요!</div>
+  </div>
+</div>
+
+<script>
+  const videoElement = document.getElementById('webcam');
+  const canvasElement = document.getElementById('game-canvas');
+  const canvasCtx = canvasElement.getContext('2d');
+  
+  const questionBox = document.getElementById('question-box');
+  const statusMsg = document.getElementById('status-msg');
+  const scoreText = document.getElementById('score-text');
+  const timeText = document.getElementById('time-text');
+
+  // 게임 상태 변수
+  let score = 0;
+  let timeLeft = 60;
+  let isGameActive = false;
+  let targetNumber = 0;
+  let targetValue = 0;
+  let targetPlaceName = ''; // 만, 천, 백, 십, 일
+  let balls = [];
+  let handsData = [];
+
+  const PLACES = [
+    { name: '만', divisor: 10000, value: 10000 },
+    { name: '천', divisor: 1000,  value: 1000 },
+    { name: '백', divisor: 100,   value: 100 },
+    { name: '십', divisor: 10,    value: 10 },
+    { name: '일', divisor: 1,     value: 1 }
+  ];
+
+  // 1. 문제 및 5개 공 생성 (다섯 자리 수 로직)
+  function generateQuestion() {
+    // 10,000 ~ 99,999 사이 다섯 자리 수 생성
+    targetNumber = Math.floor(Math.random() * 90000) + 10000;
+    
+    // 무작위로 물어볼 자릿수 선택 (만, 천, 백, 십, 일 중 하나)
+    const randomPlaceIdx = Math.floor(Math.random() * PLACES.length);
+    const selectedPlace = PLACES[randomPlaceIdx];
+    
+    // 선택된 자릿수의 실제 값 계산 (예: 54321 중 '천'의 자리 -> 4000)
+    const digitValue = Math.floor((targetNumber % (selectedPlace.divisor * 10)) / selectedPlace.divisor);
+    targetValue = digitValue * selectedPlace.value;
+    targetPlaceName = selectedPlace.name;
+
+    questionBox.innerText = `${targetNumber.toLocaleString()}에서 '${targetPlaceName}'의 자리가 나타내는 값은?`;
+
+    // 5개의 레인(화면 가로 5등분)에 공 생성
+    const laneWidth = canvasElement.width / 5;
+    const placeValues = PLACES.map(p => {
+      const d = Math.floor((targetNumber % (p.divisor * 10)) / p.divisor);
+      return { name: p.name, val: d * p.value };
+    });
+
+    balls = placeValues.map((item, index) => {
+      return {
+        x: laneWidth * index + laneWidth / 2,
+        y: 120 + Math.random() * 50,
+        radius: 45,
+        val: item.val,
+        place: item.name,
+        color: index === 0 ? '#FF5722' : index === 1 ? '#FFEB3B' : index === 2 ? '#4CAF50' : index === 3 ? '#2196F3' : '#9C27B0'
+      };
+    });
+  }
+
+  // 2. 게임 시작
+  function startGame() {
+    score = 0;
+    timeLeft = 60;
+    isGameActive = true;
+    scoreText.innerText = score;
+    timeText.innerText = timeLeft;
+    statusMsg.style.display = 'none';
+
+    generateQuestion();
+
+    const timer = setInterval(() => {
+      if (!isGameActive) {
+        clearInterval(timer);
+        return;
+      }
+      timeLeft--;
+      timeText.innerText = timeLeft;
+
+      if (timeLeft <= 0) {
+        isGameActive = false;
+        clearInterval(timer);
+        statusMsg.style.display = 'block';
+        statusMsg.innerHTML = `게임 종료!<br>최종 점수: ${score}점`;
+      }
+    }, 1000);
+  }
+
+  // 3. MediaPipe 손 인식 콜백
+  function onResults(results) {
+    canvasCtx.save();
+    canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+
+    // 비디오 프레임 그리기 (거울 모드 적용)
+    canvasCtx.scale(-1, 1);
+    canvasCtx.translate(-canvasElement.width, 0);
+    canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+    handsData = [];
+
+    if (results.multiHandLandmarks) {
+      for (const landmarks of results.multiHandLandmarks) {
+        // 검지 손가락 끝(8번) 좌표 사용
+        const indexFinger = landmarks[8];
+        const x = indexFinger.x * canvasElement.width;
+        const y = indexFinger.y * canvasElement.height;
+
+        handsData.push({ x, y });
+
+        // 손가락 위치에 스파이크 포인터 그리기
+        canvasCtx.beginPath();
+        canvasCtx.arc(x, y, 15, 0, 2 * Math.PI);
+        canvasCtx.fillStyle = '#FF0055';
+        canvasCtx.fill();
+        canvasCtx.lineWidth = 3;
+        canvasCtx.strokeStyle = '#FFFFFF';
+        canvasCtx.stroke();
+      }
+
+      // 게임 대기 상태일 때 손을 올리면 게임 시작
+      if (!isGameActive && timeLeft === 60 && handsData.length > 0) {
+        startGame();
+      }
+    }
+
+    // 좌표계 복원 (텍스트/공은 반전하지 않고 정상 출력)
+    canvasCtx.restore();
+
+    // 4. 공 그리기 및 충돌 감지
+    if (isGameActive) {
+      balls.forEach((ball) => {
+        // 공 그리기
+        canvasCtx.beginPath();
+        canvasCtx.arc(ball.x, ball.y, ball.radius, 0, 2 * Math.PI);
+        canvasCtx.fillStyle = ball.color;
+        canvasCtx.fill();
+        canvasCtx.lineWidth = 4;
+        canvasCtx.strokeStyle = '#FFFFFF';
+        canvasCtx.stroke();
+
+        // 공 안의 텍스트 (자릿값 표시)
+        canvasCtx.fillStyle = '#FFFFFF';
+        canvasCtx.font = 'bold 20px Pretendard';
+        canvasCtx.textAlign = 'center';
+        canvasCtx.textBaseline = 'middle';
+        canvasCtx.fillText(ball.val.toLocaleString(), ball.x, ball.y);
+
+        // 손가락 터치(충돌) 감지
+        handsData.forEach(hand => {
+          const dist = Math.hypot(hand.x - ball.x, hand.y - ball.y);
+          if (dist < ball.radius + 15) { // 충돌 발생
+            if (ball.val === targetValue) {
+              score += 10;
+              scoreText.innerText = score;
+              generateQuestion(); // 정답 시 다음 문제
+            } else {
+              // 오답 시 약간의 감점 또는 정답 유지
+              score = Math.max(0, score - 5);
+              scoreText.innerText = score;
+            }
+          }
+        });
+      });
+    }
+  }
+
+  // 5. MediaPipe Hands 설정
+  const hands = new Hands({
+    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+  });
+
+  hands.setOptions({
+    maxNumHands: 2,
+    modelComplexity: 1,
+    minDetectionConfidence: 0.6,
+    minTrackingConfidence: 0.6
+  });
+
+  hands.onResults(onResults);
+
+  // 6. 웹캠 연결
+  const camera = new Camera(videoElement, {
+    onFrame: async () => {
+      await hands.send({ image: videoElement });
+    },
+    width: 1000,
+    height: 600
+  });
+
+  camera.start().then(() => {
+    questionBox.innerText = "손을 올려 게임을 시작하세요!";
+  });
+</script>
+
+</body>
+</html>
